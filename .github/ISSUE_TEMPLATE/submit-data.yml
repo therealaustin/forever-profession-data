@@ -1,0 +1,31 @@
+name: Submit Skillionaire data
+description: Paste the line from Skillionaire's "Share with everyone" window.
+title: "[Data] submission"
+labels: ["submission"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for helping build the library! In game, open Skillionaire's **⋯ menu → Share with everyone**,
+        press **Ctrl+C** and paste the line below.
+
+        The line holds game facts only: recipes, vendors, trainers, item prices and map positions.
+        It never includes character, guild or realm names, gold or inventory. A bot checks it within
+        a minute and replies here.
+
+        If the line is very long and GitHub won't take it, save it as a `.txt` file and drag the file into the box instead.
+  - type: textarea
+    id: line
+    attributes:
+      label: Share line
+      description: Starts with SK3Z or SK3.
+      render: text
+    validations:
+      required: true
+  - type: checkboxes
+    id: license
+    attributes:
+      label: Data license
+      options:
+        - label: I release this data under CC0 1.0 (public domain), so anyone may use it.
+          required: true
