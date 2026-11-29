@@ -10,6 +10,7 @@ import zlib
 HERE = pathlib.Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent / "tools"))
 
+import audit  # noqa: E402
 import build  # noqa: E402
 import ingest  # noqa: E402
 import skilline  # noqa: E402
@@ -162,6 +163,75 @@ class Build(unittest.TestCase):
         a["facts"]["npcs"]["9"] = "junk"
         _, trusted = build.build([a, b])
         self.assertIn("5154", trusted["npcs"])
+
+
+class Audit(unittest.TestCase):
+    NOW = audit.parse_time("2026-12-31T00:00:00Z")
+    OLD = {"created_at": "2020-01-01T00:00:00Z", "login": "veteran"}
+
+    def rec(self, user, issue):
+        r, _ = ingest.ingest(body(SAMPLE), user, issue, 1, "2026-11-29")
+        return json.loads(json.dumps(r))
+
+    def meta(self, *issues, new=()):
+        m = {str(i): dict(self.OLD) for i in issues}
+        for i in new:
+            m[str(i)] = {"created_at": "2026-12-25T00:00:00Z", "login": "fresh"}
+        return m
+
+    def test_agreeing_submission_is_ok(self):
+        a, b = self.rec(1, 1), self.rec(2, 2)
+        b["facts"]["npcs"]["5154"]["x"] = 0.61       # moved a little: still the same spot
+        (r,) = audit.audit([b], [a], self.meta(1, 2), self.NOW)
+        self.assertEqual(r["verdict"], "OK", r)
+        self.assertEqual(r["conflicts"], [])
+        self.assertGreater(r["agree"], 10)
+
+    def test_new_account_needs_review(self):
+        b = self.rec(2, 2)
+        b["facts"]["items"]["2589"]["vendorSell"] = 14     # not an exact copy
+        (r,) = audit.audit([b], [self.rec(1, 1)], self.meta(1, new=[2]), self.NOW)
+        self.assertEqual(r["verdict"], "Review")
+        self.assertIn("6 days old", r["notes"][0])
+
+    def test_copy_from_another_account_is_suspicious(self):
+        a = self.rec(1, 1)
+        b = self.rec(2, 2)
+        (r,) = audit.audit([b], [a], self.meta(1, 2), self.NOW)
+        self.assertEqual(r["verdict"], "Suspicious")
+        self.assertIn("#1", " ".join(r["notes"]))
+
+    def test_many_contradictions_are_suspicious(self):
+        a, b = self.rec(1, 1), self.rec(2, 2)
+        b["facts"]["trainers"]["5150"]["name"] = "Fake"
+        b["facts"]["trainers"]["5150"]["x"] = 0.99
+        for n in b["facts"]["npcs"].values():
+            n["name"] = "Fake"
+            n["x"] = 0.99
+        b["facts"]["items"]["2320"]["vendorBuy"] = 999999
+        b["facts"]["recipes"]["3275"]["reagents"] = [[1, 1]]
+        b["facts"]["recipes"]["3275"]["yellow"] = 1
+        b["facts"]["recipes"]["2963"]["yellow"] = 1
+        (r,) = audit.audit([b], [a], self.meta(1, 2), self.NOW)
+        self.assertEqual(r["verdict"], "Suspicious", r)
+        self.assertIn("npc 5154 name", [c[0] for c in r["conflicts"]])
+        text = audit.comment_for(r)
+        self.assertIn("Suspicious", text)
+        self.assertIn("999999", text)
+
+    def test_own_earlier_reports_dont_count(self):
+        a, b = self.rec(1, 1), self.rec(1, 2)
+        b["facts"]["npcs"]["5154"]["name"] = "Changed"
+        (r,) = audit.audit([b], [a], self.meta(1, 2), self.NOW)
+        self.assertEqual(r["conflicts"], [])
+
+    def test_all_scope_compares_with_the_others(self):
+        recs = [self.rec(1, 1), self.rec(2, 2)]
+        recs[1]["facts"]["npcs"]["5154"]["name"] = "Fake"
+        results = audit.audit(recs, recs, self.meta(1, 2), self.NOW)
+        self.assertEqual(len(results), 2)
+        self.assertTrue(all(len(r["conflicts"]) == 1 for r in results))
+        self.assertIn("| #", audit.report(results, "all"))
 
 
 if __name__ == "__main__":

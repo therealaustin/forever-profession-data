@@ -1,0 +1,85 @@
+# On demand only: Actions -> Audit submissions -> Run workflow.
+# Reports submissions that look fake or wrong (new accounts, copies, facts that
+# contradict other players). It never changes or deletes anything.
+name: Audit submissions
+
+on:
+  workflow_dispatch:
+    inputs:
+      scope:
+        description: "open = submission PRs waiting for you; all = everything already merged"
+        type: choice
+        options: [open, all]
+        default: open
+      comment:
+        description: "Post each result as a comment on its PR (open only)"
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+  pull-requests: write
+  issues: write
+
+concurrency:
+  group: audit
+  cancel-in-progress: true
+
+jobs:
+  audit:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      GH_TOKEN: ${{ github.token }}
+      SCOPE: ${{ inputs.scope }}
+      COMMENT: ${{ inputs.comment }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Collect submissions and account ages
+        run: |
+          mkdir -p "$RUNNER_TEMP/candidates"
+          issues=""
+          if [ "$SCOPE" = "open" ]; then
+            for branch in $(gh pr list --state open --limit 200 --json headRefName --jq '.[].headRefName'); do
+              case "$branch" in submission/*) ;; *) continue ;; esac
+              n="${branch#submission/}"
+              [[ "$n" =~ ^[0-9]{1,7}$ ]] || continue
+              git fetch -q --depth 1 origin "$branch" || continue
+              git show "FETCH_HEAD:data/inbox/${n}.json" > "$RUNNER_TEMP/candidates/${n}.json" 2>/dev/null || continue
+              issues="$issues $n"
+            done
+          else
+            for f in data/inbox/*.json; do
+              [ -e "$f" ] || continue
+              n="$(basename "$f" .json)"
+              [[ "$n" =~ ^[0-9]{1,7}$ ]] && issues="$issues $n"
+            done
+          fi
+          echo '{}' > "$RUNNER_TEMP/meta.json"
+          for n in $issues; do
+            login=$(gh api "repos/${GITHUB_REPOSITORY}/issues/${n}" --jq .user.login 2>/dev/null) || continue
+            [[ "$login" =~ ^[A-Za-z0-9-]{1,39}$ ]] || continue
+            created=$(gh api "users/${login}" --jq .created_at 2>/dev/null) || created=""
+            jq --arg n "$n" --arg l "$login" --arg c "$created" '.[$n] = {login: $l, created_at: $c}' \
+              "$RUNNER_TEMP/meta.json" > "$RUNNER_TEMP/meta.tmp" && mv "$RUNNER_TEMP/meta.tmp" "$RUNNER_TEMP/meta.json"
+          done
+
+      - name: Audit
+        run: |
+          python -I tools/audit.py --scope "$SCOPE" --candidates "$RUNNER_TEMP/candidates" \
+            --meta "$RUNNER_TEMP/meta.json" --report "$RUNNER_TEMP/audit.md" --comments "$RUNNER_TEMP/comments"
+          cat "$RUNNER_TEMP/audit.md" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Comment on the submission PRs
+        if: inputs.scope == 'open' && inputs.comment
+        run: |
+          for f in "$RUNNER_TEMP"/comments/*.md; do
+            [ -e "$f" ] || continue
+            n="$(basename "$f" .md)"
+            gh pr comment "submission/${n}" --body-file "$f" || true
+          done
