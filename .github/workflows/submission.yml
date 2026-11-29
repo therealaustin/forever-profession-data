@@ -1,0 +1,91 @@
+# Reads a "[Data]" issue, saves the cleaned facts to data/inbox/<issue>.json
+# and opens a pull request for the maintainer to merge.
+#
+# The issue body is untrusted. It only ever reaches the tools through an
+# environment variable written to a file: never through ${{ }} inside a run
+# script, where it could become shell code.
+name: Submission
+
+on:
+  issues:
+    types: [opened, edited]
+
+permissions:
+  contents: write
+  pull-requests: write
+  issues: write
+
+concurrency:
+  group: submission-${{ github.event.issue.number }}
+  cancel-in-progress: true
+
+jobs:
+  ingest:
+    if: >-
+      github.event.issue.state == 'open' &&
+      (contains(github.event.issue.labels.*.name, 'submission') || startsWith(github.event.issue.title, '[Data]'))
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    env:
+      GH_TOKEN: ${{ github.token }}
+      ISSUE: ${{ github.event.issue.number }}
+      AUTHOR: ${{ github.event.issue.user.login }}
+      AUTHOR_ID: ${{ github.event.issue.user.id }}
+      BODY: ${{ github.event.issue.body }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Label the issue
+        run: |
+          gh label create submission --color 0E8A16 --description "Skillionaire data submission" 2>/dev/null || true
+          gh issue edit "$ISSUE" --add-label submission
+
+      - name: Count this player's submissions today
+        id: recent
+        run: |
+          since=$(date -u -d '1 day ago' +%Y-%m-%dT%H:%M:%SZ)
+          n=$(gh api -X GET search/issues -f q="repo:${GITHUB_REPOSITORY} is:issue author:${AUTHOR} label:submission created:>=${since}" --jq .total_count || echo 1)
+          echo "count=${n:-1}" >> "$GITHUB_OUTPUT"
+
+      - name: Read the submission
+        id: ingest
+        env:
+          RECENT: ${{ steps.recent.outputs.count }}
+        run: |
+          printf '%s' "$BODY" > "$RUNNER_TEMP/body.txt"
+          python -I tools/ingest.py --body-file "$RUNNER_TEMP/body.txt" --user-id "$AUTHOR_ID" \
+            --issue "$ISSUE" --recent "$RECENT" --summary "$RUNNER_TEMP/summary.md"
+
+      - name: Open or update the pull request
+        if: steps.ingest.outputs.accepted == 'true'
+        run: |
+          branch="submission/${ISSUE}"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git checkout -B "$branch"
+          git add "data/inbox/${ISSUE}.json"
+          git commit -m "Add submission #${ISSUE}"
+          git push --force origin "$branch"
+          if ! gh pr view "$branch" --json number >/dev/null 2>&1; then
+            {
+              echo "Adds the cleaned facts from #${ISSUE}."
+              echo
+              cat "$RUNNER_TEMP/summary.md"
+              echo
+              echo "Closes #${ISSUE}"
+            } > "$RUNNER_TEMP/pr.md"
+            gh pr create --head "$branch" --base main --title "Data submission #${ISSUE}" --body-file "$RUNNER_TEMP/pr.md"
+          fi
+
+      - name: Reply on the issue
+        if: always()
+        run: |
+          if [ -s "$RUNNER_TEMP/summary.md" ]; then
+            gh issue comment "$ISSUE" --body-file "$RUNNER_TEMP/summary.md"
+          else
+            gh issue comment "$ISSUE" --body "Sorry, something went wrong reading this submission. The maintainer has been notified by the failed check."
+          fi

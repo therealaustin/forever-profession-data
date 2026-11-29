@@ -1,0 +1,48 @@
+# Rebuilds dist/ from every submission in data/inbox and opens (or updates) a
+# "Publish data" pull request when the published files change.
+name: Build
+
+on:
+  push:
+    branches: [main]
+    paths: ["data/inbox/**", "tools/**"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  pull-requests: write
+
+concurrency:
+  group: build
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Build
+        run: python -I tools/build.py | tee "$RUNNER_TEMP/build.txt"
+
+      - name: Open or update the publish pull request
+        run: |
+          if [ -z "$(git status --porcelain dist)" ]; then echo "dist/ unchanged"; exit 0; fi
+          branch="bot/publish"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git checkout -B "$branch"
+          git add dist
+          git commit -m "Publish data: $(cat "$RUNNER_TEMP/build.txt")"
+          git push --force origin "$branch"
+          if ! gh pr view "$branch" --json number >/dev/null 2>&1; then
+            gh pr create --head "$branch" --base main --title "Publish data" \
+              --body "Rebuilt from data/inbox: $(cat "$RUNNER_TEMP/build.txt")"
+          fi
