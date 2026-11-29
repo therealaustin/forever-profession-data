@@ -63,6 +63,21 @@ To have a submission removed, open an issue or comment on yours.
 - Each submission is its own file, so a bad one can be removed without touching the rest.
 - The maintainer approves every merge into `main`.
 
+## Checking submissions (maintainer)
+
+Open **Actions → Audit submissions → Run workflow** whenever you want a check.
+It never changes anything; it reports each submission as **OK**, **Review** or
+**Suspicious**, on the run's summary page and as a comment on each waiting PR:
+
+- GitHub accounts younger than 30 days are marked for review.
+- Exactly the same data from two accounts is suspicious (one person confirming themselves).
+- Facts that contradict what other players reported are listed; 20% or more is suspicious.
+- Submissions much larger than usual are marked for review.
+
+Choose **open** to check the PRs waiting for you, or **all** to re-check everything
+already merged. To reject a submission, close its PR; to remove a merged one,
+delete its `data/inbox/<issue>.json` file in a PR.
+
 ## License
 
 Data: [CC0 1.0 Universal](LICENSE). By submitting, you agree to release your
